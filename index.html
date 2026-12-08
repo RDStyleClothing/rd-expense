@@ -537,6 +537,13 @@ tr.trc:active td{background:var(--bg)}
 .recNote{background:var(--blbg);border-radius:var(--rsm);padding:10px 13px;font-size:12.5px;color:var(--tx);line-height:1.5;margin:0 2px 12px}
 .recNote b{color:var(--bl)}
 .rrow{display:flex;align-items:center;gap:12px;padding:12px 14px;border-bottom:1px solid var(--bd)}
+/* v3.2.17 — recurring template attached document */
+.rdocE{width:100%;padding:13px;border:1.5px dashed var(--bd2);border-radius:7px;background:var(--bg);color:var(--tx2);font-size:13px;cursor:pointer;text-align:center;font-family:inherit}
+.rdocE:hover{border-color:var(--g);color:var(--gdk);background:var(--gbg)}
+.rdocF{display:flex;align-items:center;gap:11px;border:1px solid var(--bd2);border-radius:7px;padding:9px 11px;background:var(--bg)}
+.rdocN{flex:1;min-width:0}.rdocN .fn{font-weight:600;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rdocN .fs{font-size:11px;color:var(--tx3)}
+.rdocB{display:flex;gap:6px;flex:none}
 .rrow:last-child{border-bottom:none}
 .rrow.rpau .rrC,.rrow.rpau .rrM,.rrow.rpau .rrA{opacity:.45}
 .rrC{width:34px;height:34px;border-radius:9px;background:var(--s2);display:flex;align-items:center;justify-content:center;font-size:16px;flex-shrink:0}
@@ -663,7 +670,7 @@ tr.trc:active td{background:var(--bg)}
     </button>
     <div class="logoW">
       <div class="logo">RD <em>Expense</em></div>
-      <span class="vbm" id="vBdgM">v3.2.16</span>
+      <span class="vbm" id="vBdgM">v3.2.17</span>
     </div>
     <div class="tbs"></div>
     <div class="sc nosync" id="syncChip"><div class="scd"></div><span id="syncLbl">Firebase</span></div>
@@ -747,7 +754,7 @@ tr.trc:active td{background:var(--bg)}
   </div></div>
 
   <div class="vbar">
-    <div><span class="vb" id="vBdg">v3.2.16</span>RD Expense &middot; Qu&eacute;bec<span style="color:var(--bd2);margin:0 6px">&middot;</span><span id="vDt">November 2026</span></div>
+    <div><span class="vb" id="vBdg">v3.2.17</span>RD Expense &middot; Qu&eacute;bec<span style="color:var(--bd2);margin:0 6px">&middot;</span><span id="vDt">December 2026</span></div>
     <div id="vUsr" class="vbar-right" style="color:var(--tx3)">RD International</div>
   </div>
 
@@ -779,8 +786,8 @@ tr.trc:active td{background:var(--bg)}
 <script>
 /* CFG — V2.0 Firebase Edition */
 const CFG = {
-  APP_VERSION:    'v3.2.16',
-  APP_RELEASED:   'November 2026',
+  APP_VERSION:    'v3.2.17',
+  APP_RELEASED:   'December 2026',
   ADMIN_EMAIL:    'admin@rd-international.ca',
   // Batch SmartScan pacing. The API key's tier caps requests/minute (a new key
   // can be as low as 5/min). We pace proactively to stay under it; a 429 still
@@ -1226,7 +1233,9 @@ async function _doSave() {
       reports:   stripUndef(S.reports),
       expenses:  stripUndef(cloudExpenses()),
       dismissed: stripUndef(S.dismissed||{}),   /* v3.2.4 — dismissed attention reminders */
-      recurring: stripUndef(S.recurring||[]),   /* v3.2.11 — recurring expense templates */
+      recurring: stripUndef((S.recurring||[]).map(t=>{      /* v3.2.11; v3.2.17 — never let raw base64 into the doc */
+        if(t&&t.doc&&String(t.doc).startsWith('data:')){const c={...t};delete c.doc;return c;} return t;
+      })),
       updatedAt: firebase.firestore.FieldValue.serverTimestamp()
     }, { merge: true });
     await Promise.all(blobWrites);
@@ -1325,6 +1334,10 @@ async function hydratePending(attempt) {
     if (r && r.startsWith(PENDING_PREFIX) && !S._pendingBlobs[r.slice(PENDING_PREFIX.length)])
       need.add(r.slice(PENDING_PREFIX.length));
   }));
+  (S.recurring||[]).forEach(t => {                          /* v3.2.17 — template documents */
+    if (t.doc && typeof t.doc==='string' && t.doc.startsWith(PENDING_PREFIX) && !S._pendingBlobs[t.doc.slice(PENDING_PREFIX.length)])
+      need.add(t.doc.slice(PENDING_PREFIX.length));
+  });
   if (!need.size) return;
   try {
     const snap = await FB.db.collection('users').doc(CU.uid).collection('pendingReceipts').get();
@@ -1420,6 +1433,12 @@ function applyHealedRefs(){
       }
     }
   }
+  for (const t of (S.recurring||[])) {                      /* v3.2.17 — template documents */
+    if (t.doc && typeof t.doc==='string' && t.doc.startsWith(PENDING_PREFIX)) {
+      const u = h[t.doc.slice(PENDING_PREFIX.length)];
+      if (u) t.doc = u;
+    }
+  }
 }
 
 // On success the expense entry is upgraded to a real URL and the fallback doc removed.
@@ -1430,7 +1449,7 @@ async function retryPendingUploads(attempt) {
   if (S._retryBusy) return;
   S._retryBusy = true;
   attempt = attempt || 0;
-  let healed = 0, remaining = 0, lastUpErr = null;
+  let healed = 0, healedRec = 0, remaining = 0, lastUpErr = null;   /* v3.2.17: healedRec */
   try {
   for (const e of S.expenses) {
     if (!e.receipts) continue;
@@ -1450,14 +1469,29 @@ async function retryPendingUploads(attempt) {
       } catch(err) { remaining++; lastUpErr = err; /* still offline / still blocked — leave pending for next time */ }
     }
   }
+  for (const t of (S.recurring||[])) {                      /* v3.2.17 — template documents */
+    const r = t.doc;
+    if (!r || typeof r!=='string' || !r.startsWith(PENDING_PREFIX)) continue;
+    const rid = r.slice(PENDING_PREFIX.length);
+    const b64 = S._pendingBlobs[rid];
+    if (!b64) { remaining++; continue; }
+    try {
+      const url = await withTimeout(uploadReceiptToStorage(b64, t.id, 0), 45000);
+      t.doc = url;
+      (S._healed = S._healed || {})[rid] = url;
+      delete S._pendingBlobs[rid];
+      await deletePendingDocs(rid);
+      healed++; healedRec++;
+    } catch(err) { remaining++; lastUpErr = err; }
+  }
   if (healed > 0) {
     applyHealedRefs();   // ensure the doc we write reflects URLs even if S.expenses was
                          // reassigned by a realtime snapshot mid-loop (cloudExpenses reads it)
     try {
-      await FB.db.collection('users').doc(CU.uid).set({
-        expenses: stripUndef(cloudExpenses()),
-        updatedAt: firebase.firestore.FieldValue.serverTimestamp()
-      }, { merge:true });
+      const pay = { expenses: stripUndef(cloudExpenses()),
+        updatedAt: firebase.firestore.FieldValue.serverTimestamp() };
+      if (healedRec) pay.recurring = stripUndef(S.recurring||[]);   /* v3.2.17 */
+      await FB.db.collection('users').doc(CU.uid).set(pay, { merge:true });
     } catch(_){}
     render();
     toast(healed+' pending receipt'+(healed>1?'s':'')+' uploaded ✓');
@@ -3548,6 +3582,41 @@ function recNext(t){
   if(m>12){m=1;y++;}
   return recDateFor(t, y+'-'+String(m).padStart(2,'0'));
 }
+/* v3.2.17 — a recurring template can carry ONE document (image/PDF): t.doc (pending:
+   ref or Storage URL, never raw base64 in the cloud doc) + t.docName. Each month's
+   auto-added expense is created with a fresh data: copy of it, so the normal receipt
+   pipeline gives every month its OWN pendingReceipts cache + Storage object — deleting
+   one month, the template, or replacing its document can never strand another month. */
+async function cacheBlobDocs(rid, cacheable){   // mirrors _doSave's pendingReceipts caching
+  const ucol = FB.db.collection('users').doc(CU.uid).collection('pendingReceipts');
+  const w = [];
+  if (cacheable.length <= PR_CHUNK) {
+    w.push(ucol.doc(rid).set({ data: cacheable, expenseUid: CU.uid, createdAt: firebase.firestore.FieldValue.serverTimestamp() })
+      .catch(e2 => console.error('Template-doc write failed', e2 && (e2.code||e2.message))));
+  } else {
+    const n = Math.ceil(cacheable.length / PR_CHUNK);
+    for (let c=0; c<n; c++)
+      w.push(ucol.doc(rid+'::'+c).set({ data: cacheable.slice(c*PR_CHUNK,(c+1)*PR_CHUNK), parent: rid, part: c })
+        .catch(e2 => console.error('Template-doc chunk write failed', e2 && (e2.code||e2.message))));
+    w.push(ucol.doc(rid).set({ chunked: true, chunks: n, expenseUid: CU.uid, createdAt: firebase.firestore.FieldValue.serverTimestamp() })
+      .catch(e2 => console.error('Template-doc manifest write failed', e2 && (e2.code||e2.message))));
+  }
+  await Promise.all(w);
+}
+async function recDocDataUrl(t){               // resolve t.doc to a data: URL for copying, or null
+  const r = t && t.doc;
+  if (!r || typeof r!=='string') return null;
+  if (r.startsWith('data:')) return r;
+  if (r.startsWith(PENDING_PREFIX)) return (S._pendingBlobs||{})[r.slice(PENDING_PREFIX.length)] || null;
+  if (/^https?:\/\//.test(r)) {
+    try {
+      const resp = await fetch(r); if (!resp.ok) return null;
+      const blob = await resp.blob();
+      return await new Promise(res => { const fr=new FileReader(); fr.onload=()=>res(fr.result); fr.onerror=()=>res(null); fr.readAsDataURL(blob); });
+    } catch(_){ return null; }
+  }
+  return null;
+}
 async function processRecurring(forceIds){
   if(!CU || !(S.recurring||[]).length) return;
   const todayS=new Date().toLocaleDateString('en-CA');
@@ -3576,6 +3645,13 @@ async function processRecurring(forceIds){
       gstO:(t.taxMode==='custom')?t.gstO:undefined, qstO:(t.taxMode==='custom')?t.qstO:undefined,
       province:(t.province&&t.province!=='QC')?t.province:undefined,
       recurId:t.id, receipts:[], _ts:Date.now() };
+    /* v3.2.17 — the template's document rides this month's expense as its own copy;
+       a fresh data: blob goes through the normal save pipeline (cache + upload). */
+    if (t.doc) {
+      const dcp = await recDocDataUrl(t);
+      if (dcp) e.receipts = [dcp];
+      else console.warn('Recurring: template document unavailable this run — expense added without receipt', t.id);
+    }
     S.expenses.push(e); t.lastRun=ym; added++; touched=true;
   }
   if(touched){ S._pendingRemote=null; await save(); }     // local adds win, like saveE
@@ -3628,7 +3704,7 @@ function vRec(){
     const taxTxt=(t.taxMode==='custom')?'custom taxes':(t.taxMode==='none')?'no tax':('taxes auto ('+esc(t.province||'QC')+')');
     /* v3.2.13 — show the template's report choice when it isn't Automatic */
     const tgtR=(t.reportId===undefined||t.reportId===null)?null:(t.reportId===''?'Not in Report':((S.reports.find(r=>r.id===t.reportId)||{}).name||'(report closed)'));
-    const sub=esc(t.category||'Other')+' &middot; '+ordDay(t.day)+' of month'+(tgtR?' &middot; &rarr; '+esc(tgtR):'')+' &middot; '+(on?taxTxt:'paused');
+    const sub=esc(t.category||'Other')+' &middot; '+ordDay(t.day)+' of month'+(tgtR?' &middot; &rarr; '+esc(tgtR):'')+(t.doc?' &middot; &#128206; doc':'')+' &middot; '+(on?taxTxt:'paused');
     const nxt=on?('next: '+fd(recNext(t))):'paused';
     return '<div class="rrow'+(on?'':' rpau')+'">'+
       '<div class="rrC">'+catIco(t.category)+'</div>'+
@@ -3667,14 +3743,46 @@ function mRec(id){
     chargeToField(t?(t.chargeTo||'Company'):'Company')+
     '<div class="fld"><label>Add to report</label><select class="fse" id="rcR">'+recRepOpts(t)+'</select>'+
       '<div style="font-size:11px;color:var(--tx3);margin-top:4px">Automatic files to your single open report (Not in Report when several are open). A chosen report is used while it stays Open; once it closes, back to Automatic.</div></div>'+
+    '<div class="fld"><label>Attached document</label><div id="rdocW"></div>'+       /* v3.2.17 */
+      '<div style="font-size:11px;color:var(--tx3);margin-top:4px" id="rdocH"></div>'+
+      '<input type="file" id="rdocF" accept="image/*,application/pdf" style="display:none" onchange="recDocPick(this)"/></div>'+
     '<div class="fld"><label>Notes</label><input class="fi2" id="rcN" placeholder="Optional &mdash; copied onto each month&rsquo;s expense" value="'+esc(t?(t.notes||''):'')+'"/></div>'+
     '<div style="font-size:11px;color:var(--tx3)">Taxes compute automatically each month (QC GST/QST'+(t&&(t.taxMode||t.province)?' &mdash; this template keeps the tax settings it was created with':'')+'). Recurring templates are CAD-only.</div>'+
   '</div>'+
   '<div class="mf">'+(t?'<button class="btn" style="color:var(--rd);margin-right:auto" onclick="delRec(\''+t.id+'\')">Delete</button>':'')+
     '<button class="btn" onclick="closeM()">Cancel</button><button class="btn p" onclick="saveRec('+(t?'\''+t.id+'\'':'null')+')">Save</button></div>'+
   '</div></div>';
-  setTimeout(()=>{ window._chargeTo=t?(t.chargeTo||'Company'):'Company'; $('rcM')?.focus(); },100);
+  setTimeout(()=>{ window._chargeTo=t?(t.chargeTo||'Company'):'Company';
+    window._recDoc=t?(t.doc||null):null; window._recDocName=t?(t.docName||''):''; window._recDocDirty=null;   /* v3.2.17 */
+    updRecDocUI(); $('rcM')?.focus(); },100);
 }
+/* v3.2.17 — attachment field state: window._recDoc (ref to show), _recDocName,
+   _recDocDirty ('new' | 'removed' | null). Nothing persists until Save. */
+function updRecDocUI(){
+  const w=$('rdocW'), h=$('rdocH'); if(!w) return;
+  const r=window._recDoc;
+  if(!r){
+    w.innerHTML='<button type="button" class="rdocE" onclick="$(\'rdocF\').click()">&#128206; Attach image or PDF &mdash; copied onto each month&rsquo;s expense as its receipt</button>';
+    if(h) h.innerHTML='No document &mdash; each month&rsquo;s expense will show in the missing-receipts reminder as usual.';
+    return;
+  }
+  const nm=window._recDocName||(isPdfRef(rcptSrc(r)||r)?'document.pdf':'image');
+  const clickRef=/^https?:\/\//.test(r)?r:null;   // data:/pending refs are too big for an onclick attr
+  w.innerHTML='<div class="rdocF">'+rcptThumb(r,44,clickRef)+
+    '<div class="rdocN"><div class="fn">'+esc(nm)+'</div><div class="fs">Attached as each month&rsquo;s receipt</div></div>'+
+    '<div class="rdocB"><button type="button" class="btn sm" onclick="$(\'rdocF\').click()">Replace</button>'+
+    '<button type="button" class="btn sm" style="color:var(--rd)" onclick="recDocRemove()">Remove</button></div></div>';
+  if(h) h.innerHTML='Replacing or removing affects future months only; past expenses keep their copy.';
+}
+function recDocPick(inp){
+  const f=inp.files&&inp.files[0]; inp.value='';
+  if(!f) return;
+  if(!(/^image\//.test(f.type)||f.type==='application/pdf')){ toast('Images or PDF only','#A32D2D'); return; }
+  const fr=new FileReader();
+  fr.onload=()=>{ window._recDoc=fr.result; window._recDocName=f.name; window._recDocDirty='new'; updRecDocUI(); };
+  fr.readAsDataURL(f);
+}
+function recDocRemove(){ window._recDoc=null; window._recDocName=''; window._recDocDirty='removed'; updRecDocUI(); }
 async function saveRec(id){
   const m=($('rcM')?.value||'').trim(), a=parseFloat($('rcA')?.value), d=parseInt($('rcD')?.value,10);
   if(!m||!(a>0)||!d){alert('Merchant, amount and day of month are required.');return;}
@@ -3687,6 +3795,22 @@ async function saveRec(id){
   t.chargeTo=window._chargeTo; t.notes=($('rcN')?.value||'').trim()||undefined;
   const rv=$('rcR')?$('rcR').value:'__auto__';            /* v3.2.13 — report choice */
   if(rv==='__auto__') delete t.reportId; else t.reportId=rv;
+  /* v3.2.17 — attached document. Processed BEFORE save/processRecurring so an
+     immediate add already carries it. Replace/remove cleans up the template's own
+     Storage/pending copy only — monthly expenses hold independent copies. */
+  if(window._recDocDirty==='removed'){
+    if(t.doc) cleanupReceiptRefs([t.doc]);
+    delete t.doc; delete t.docName;
+  } else if(window._recDocDirty==='new' && window._recDoc && String(window._recDoc).startsWith('data:')){
+    if(t.doc) cleanupReceiptRefs([t.doc]);
+    const cacheable = await compressImage(window._recDoc);
+    const rid = uid('RC');
+    (S._pendingBlobs = S._pendingBlobs||{})[rid] = cacheable;
+    await cacheBlobDocs(rid, cacheable);
+    t.doc = PENDING_PREFIX + rid;
+    t.docName = (window._recDocName||'').slice(0,80) || undefined;
+  }
+  window._recDocDirty=null;
   /* v3.2.14 — when the template's day has already passed this month and no
      expense was created for it yet, ASK instead of silently skipping to next
      month (the silent skip confused users — template saved, nothing appeared). */
@@ -3705,11 +3829,14 @@ async function saveRec(id){
   closeM();
   await save();
   await processRecurring(forceNow);   /* v3.2.14/v3.2.16 — materialize immediately if the user said yes */
+  if((t.doc||'').startsWith(PENDING_PREFIX)) setTimeout(()=>retryPendingUploads(), 600);   /* v3.2.17 */
   toast('Recurring expense saved ✓');
   render();
 }
 function delRec(id){
   if(!confirm('Delete this recurring expense?\nPast expenses it created are untouched.')) return;
+  const tDel=(S.recurring||[]).find(x=>x.id===id);          /* v3.2.17 — clean up its document */
+  if(tDel&&tDel.doc) cleanupReceiptRefs([tDel.doc]);
   S.recurring=(S.recurring||[]).filter(x=>x.id!==id);
   closeM(); save().then(()=>render()); toast('Deleted');
 }
